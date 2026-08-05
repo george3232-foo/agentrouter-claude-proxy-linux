@@ -3,6 +3,10 @@
 A small local proxy that sits between Claude Code and AgentRouter and fixes the
 `API returned an empty or malformed response (HTTP 200)` error.
 
+Supports **Linux and Windows**. The proxy itself (`proxy.py`) is portable
+Python; the launcher, auto-start, and test scripts come in Bash and PowerShell
+flavours.
+
 > **Disclaimer — unofficial community compatibility proxy.
 > Not affiliated with AgentRouter, Anthropic, or OpenAI.**
 > It is not endorsed by any of them, and it comes with no warranty. See
@@ -124,15 +128,17 @@ the internet.
 - **Loopback-only** — binds `127.0.0.1` and nothing else.
 - **Bounded, rotating logs** with no credentials, prompts, or model output in
   them.
-- **Windows auto-start** via Task Scheduler, with a supervisor that restarts the
-  server if it dies.
+- **Auto-start at logon** — a systemd user service (or XDG autostart entry) on
+  Linux, a Task Scheduler entry on Windows, each with a supervisor that
+  restarts the server if it dies.
 
 ---
 
 ## 5. Requirements
 
-- Windows 10 or 11 (the PowerShell scripts are Windows-specific; `proxy.py`
-  itself is portable)
+- Linux (any distro with Bash, `curl`, and a Python 3.10+ interpreter; a
+  systemd user session or a desktop environment for auto-start) **or**
+  Windows 10 or 11
 - Python 3.10 or newer
 - Claude Code
 - An AgentRouter account
@@ -147,15 +153,30 @@ httpx==0.28.1
 
 ---
 
-## 6. Installation on Windows
+## 6. Installation
 
 Clone the repository anywhere you like. Every script resolves its own paths, so
 no particular location is required.
 
-```powershell
+```bash
 git clone https://github.com/patraratorn/agentrouter-claude-proxy.git
 cd agentrouter-claude-proxy
 ```
+
+### Linux
+
+The shell scripts are already executable, but if your clone does not preserve
+the permission bits:
+
+```bash
+chmod +x start-proxy.sh install-autostart.sh uninstall-autostart.sh tests/run-tests.sh
+```
+
+`curl` is used for the port checks and health probes — it is preinstalled on
+virtually every distribution. If it is somehow missing, install it with your
+package manager.
+
+### Windows
 
 If PowerShell refuses to run the scripts, allow local scripts for your own
 account:
@@ -168,7 +189,14 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
 ## 7. Create a virtual environment
 
+```bash
+# Linux
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
 ```powershell
+# Windows
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
@@ -180,26 +208,45 @@ activate it manually if you want to work in it yourself.
 
 ## 8. Install dependencies
 
+```bash
+# Linux
+python3 -m pip install -r requirements.txt
+```
+
 ```powershell
+# Windows
 python -m pip install -r requirements.txt
 ```
 
-`start-proxy.ps1` also installs them for you if it finds them missing.
+`start-proxy.sh` / `start-proxy.ps1` also installs them for you if it finds
+them missing.
 
 ---
 
 ## 9. Start the proxy
 
+```bash
+# Linux
+./start-proxy.sh
+```
+
 ```powershell
+# Windows
 .\start-proxy.ps1
 ```
 
 You should see:
 
 ```
+[start] Locating Python interpreter
 [ ok  ] interpreter: Python 3.13.0
+[start] Verifying dependencies (fastapi, uvicorn, httpx)
+  fastapi  0.115.6
+  uvicorn  0.34.0
+  httpx    0.28.1
 [ ok  ] all dependencies present
-[ ok  ] port 8787 is free
+[start] Checking for a credential in the environment
+[ ok  ] credential found in $ANTHROPIC_AUTH_TOKEN (length 200, value not displayed)
 
   AgentRouter compatibility proxy
   upstream : https://agentrouter.org
@@ -209,9 +256,21 @@ You should see:
   stop     : Ctrl+C
 ```
 
+(The `[warn ]` lines you see instead of `[ ok  ]` for the credential are fine —
+that just means no fallback key is set in the environment, which is expected
+when Claude Code sends its own per request.)
+
 Useful switches:
 
+```bash
+# Linux
+./start-proxy.sh --port 8790     # different port
+./start-proxy.sh --verbose       # extra structural diagnostics
+./start-proxy.sh --service       # supervised, logs to logs/proxy.log
+```
+
 ```powershell
+# Windows
 .\start-proxy.ps1 -Port 8790     # different port
 .\start-proxy.ps1 -Verbose_      # extra structural diagnostics
 .\start-proxy.ps1 -Service       # supervised, logs to logs\proxy.log
@@ -299,7 +358,13 @@ forwarding, so a tool call cannot be duplicated.
 
 ## 13. Health check
 
+```bash
+# Linux
+curl -s http://127.0.0.1:8787/_health
+```
+
 ```powershell
+# Windows
 Invoke-RestMethod http://127.0.0.1:8787/_health
 ```
 
@@ -317,7 +382,13 @@ If this does not answer, the proxy is not running and Claude Code will not work.
 
 ## 14. Statistics
 
+```bash
+# Linux
+curl -s http://127.0.0.1:8787/_stats
+```
+
 ```powershell
+# Windows
 Invoke-RestMethod http://127.0.0.1:8787/_stats
 ```
 
@@ -353,7 +424,56 @@ its keep. `post_commit_failures` should be near zero.
 
 ---
 
-## 15. Start automatically at logon (Windows)
+## 15. Start automatically at logon
+
+### Linux
+
+```bash
+./install-autostart.sh
+```
+
+Two mechanisms, in preference order:
+
+1. **A systemd user service** (`~/.config/systemd/user/agentrouter-proxy.service`)
+   — the Task Scheduler equivalent. Starts at logon, restarts on failure, runs
+   as the logged-in user with no elevation. Used when the user systemd manager
+   is reachable.
+2. **An XDG autostart entry** (`~/.config/autostart/agentrouter-proxy.desktop`)
+   — used when it is not (some desktops / containers). There is no automatic
+   restart-on-crash there; the proxy's own `--service` supervisor loop covers
+   that.
+
+The repository path is taken from the script's own location and the account
+from your current session, so nothing is hardcoded.
+
+Preview without changing anything:
+
+```bash
+./install-autostart.sh --dry-run
+```
+
+Options:
+
+```bash
+./install-autostart.sh --port 8790 --task-name myproxy --delay-seconds 15
+```
+
+**No credential is stored in the registration**, and none is needed — Claude
+Code sends its own with each request.
+
+Under `--service` the proxy writes to `logs/proxy.log`, rotating at 1024 KB and
+keeping one previous generation, so disk use stays bounded at roughly 2 MB. If
+the server process dies, a supervisor loop restarts it with 5→60 second
+exponential backoff.
+
+Check on it:
+
+```bash
+systemctl --user status agentrouter-proxy.service
+tail -40 logs/proxy.log
+```
+
+### Windows
 
 ```powershell
 .\install-autostart.ps1
@@ -393,7 +513,36 @@ Get-Content .\logs\proxy.log -Tail 40
 
 ---
 
-## 16. Stop it or remove the task
+## 16. Stop it or remove the registration
+
+### Linux
+
+```bash
+# Stop the current run, keep the service registered
+systemctl --user stop agentrouter-proxy.service
+
+# Keep it from starting at logon, without removing it
+systemctl --user disable agentrouter-proxy.service
+systemctl --user enable  agentrouter-proxy.service
+
+# Remove the registration entirely and stop the running proxy
+./uninstall-autostart.sh
+
+# Remove the registration but leave the proxy running
+./uninstall-autostart.sh --keep-running
+```
+
+`uninstall-autostart.sh` only stops a process on port 8787 after confirming via
+`/_health` that it is this proxy. Anything else on that port is reported and
+left alone.
+
+If you started it interactively, `Ctrl+C` is enough.
+
+When you stop using the proxy, remove `ANTHROPIC_BASE_URL` from
+`~/.claude/settings.json` — otherwise Claude Code keeps trying to reach a proxy
+that is no longer there.
+
+### Windows
 
 ```powershell
 # Stop the current run, keep the task registered
@@ -464,18 +613,32 @@ There is no way to repair this locally. Pick another model or try later.
 
 ### Port 8787 already in use
 
+```bash
+# Linux
+lsof -iTCP:8787 -sTCP:LISTEN
+# or, if lsof is not installed:
+ss -ltnp 'sport = :8787'
+```
+
 ```powershell
+# Windows
 Get-NetTCPConnection -LocalPort 8787 -State Listen |
   Select-Object OwningProcess |
   ForEach-Object { Get-Process -Id $_.OwningProcess }
 ```
 
-If it is this proxy, you are already running — `start-proxy.ps1` detects that
-via `/_health` and exits successfully without starting a second copy. If it is
-something else, the script reports it and **leaves it running**; it will never
-kill a process it did not start. Use another port instead:
+If it is this proxy, you are already running — `start-proxy.sh` / `start-proxy.ps1`
+detects that via `/_health` and exits successfully without starting a second
+copy. If it is something else, the script reports it and **leaves it running**;
+it will never kill a process it did not start. Use another port instead:
+
+```bash
+# Linux
+./start-proxy.sh --port 8790
+```
 
 ```powershell
+# Windows
 .\start-proxy.ps1 -Port 8790
 ```
 
@@ -485,12 +648,18 @@ and update `ANTHROPIC_BASE_URL` to match.
 
 The proxy is not running. Check:
 
+```bash
+# Linux
+curl -s http://127.0.0.1:8787/_health
+```
+
 ```powershell
+# Windows
 Invoke-RestMethod http://127.0.0.1:8787/_health
 ```
 
-If that fails, start it with `.\start-proxy.ps1`, or check `logs\proxy.log` if
-it is supposed to be running as a scheduled task. Also confirm
+If that fails, start it with `./start-proxy.sh` / `.\start-proxy.ps1`, or check
+`logs/proxy.log` if it is supposed to be running as a service. Also confirm
 `ANTHROPIC_BASE_URL` in `~/.claude/settings.json` is exactly
 `http://127.0.0.1:8787` — no trailing slash, no `/v1`.
 
@@ -551,6 +720,16 @@ malformed responses. Everything else is passed through honestly.
 All settings are environment variables, read from the environment or from a
 local `.env`. Copy `.env.example` to `.env` to change any of them.
 
+```bash
+# Linux
+cp .env.example .env
+```
+
+```powershell
+# Windows
+Copy-Item .env.example .env
+```
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `AGENTROUTER_UPSTREAM` | `https://agentrouter.org` | Upstream endpoint |
@@ -570,13 +749,20 @@ local `.env`. Copy `.env.example` to `.env` to change any of them.
 The suite runs against a mock upstream that reproduces every failure mode listed
 above. It never contacts AgentRouter and never uses a real credential.
 
+```bash
+# Linux
+./tests/run-tests.sh
+```
+
 ```powershell
+# Windows
 .\tests\run-tests.ps1
 ```
 
 It starts a mock upstream on `127.0.0.1:8788` and a throwaway proxy on
 `127.0.0.1:8789`, so an already-running proxy on 8787 is left undisturbed. Both
-are stopped when the run ends. Use `-MockPort` / `-ProxyPort` if those are busy.
+are stopped when the run ends. Use `--mock-port` / `--proxy-port` (Linux) or
+`-MockPort` / `-ProxyPort` (Windows) if those are busy.
 
 ---
 
