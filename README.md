@@ -159,8 +159,8 @@ Clone the repository anywhere you like. Every script resolves its own paths, so
 no particular location is required.
 
 ```bash
-git clone https://github.com/patraratorn/agentrouter-claude-proxy.git
-cd agentrouter-claude-proxy
+git clone https://github.com/george3232-foo/agentrouter-claude-proxy-linux.git
+cd agentrouter-claude-proxy-linux
 ```
 
 ### Linux
